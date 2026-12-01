@@ -3,6 +3,13 @@
 Release history previously recorded in the README. Test results and outstanding
 live checks describe each release at the time they were recorded.
 
+## Changes in 0.4.16
+
+- The add-on package now carries this version's changes in its manifest, so
+  the NVDA Add-on Store shows them as the version's What's new, the same text
+  as this section. No behaviour changes in Apple Music.
+- 153 automated tests pass. No new live NVDA or Apple Music checks were performed.
+
 ## Changes in 0.4.15
 
 - Fixed: Enter on an album track did nothing. It double-clicked the track
