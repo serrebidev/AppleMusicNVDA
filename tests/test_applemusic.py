@@ -1917,5 +1917,129 @@ class PlaybackTimeTests(unittest.TestCase):
         self.assertEqual(self.messages, [])
 
 
+class VolumeAndPlayingTests(unittest.TestCase):
+    def setUp(self):
+        self.app = music.AppModule()
+        self.app.processID = 42
+        self.foreground = Node("WINDOW")
+        self.foreground.windowHandle = 123
+        self.selected = []
+        self.messages = []
+        self.bar = None
+        self.root = types.SimpleNamespace(
+            FindAllBuildCache=lambda *args: types.SimpleNamespace(
+                Length=len(self.selected), GetElement=lambda index: self.selected[index].BuildUpdatedCache(music.UIAHandler.handler.baseCacheRequest),
+            ),
+            FindFirstBuildCache=lambda *args: self.bar.BuildUpdatedCache(music.UIAHandler.handler.baseCacheRequest) if self.bar is not None else None,
+        )
+        music.api.getForegroundObject = lambda: self.foreground
+        music.UIAHandler.handler = types.SimpleNamespace(
+            clientObject=types.SimpleNamespace(
+                ElementFromHandleBuildCache=lambda *args: self.root,
+                CreatePropertyCondition=lambda *args: args,
+            ),
+            baseCacheRequest=object(),
+        )
+        music.UIAHandler.UIA_ControlTypePropertyId = 30003
+        music.UIAHandler.UIA_SliderControlTypeId = 50014
+        music.UIAHandler.UIA_AutomationIdPropertyId = 30011
+        music.UIAHandler.TreeScope_Descendants = 4
+        music.ui.message = self.messages.append
+        music.braille.handler = Mock()
+
+    def volumeSlider(self, value=40.0, maximum=100.0, minimum=0.0, smallChange=5.0):
+        slider = Node("SLIDER", "Volume")
+        values = {"value": value}
+        def setValue(newValue):
+            values["value"] = newValue
+        slider.UIARangeValuePattern = types.SimpleNamespace(
+            CurrentValue=value, CurrentMaximum=maximum, CurrentMinimum=minimum,
+            CurrentSmallChange=smallChange, CurrentIsReadOnly=False, SetValue=setValue,
+        )
+        slider.values = values
+        self.selected.append(slider)
+        return slider
+
+    def test_volume_up_sets_slider_and_announces_percent(self):
+        slider = self.volumeSlider()
+        self.app.script_volumeUp(None)
+        self.assertEqual(slider.values["value"], 45.0)
+        self.assertEqual(self.messages, ["Volume: 45 percent."])
+
+    def test_volume_down_sets_slider_and_announces_percent(self):
+        slider = self.volumeSlider()
+        self.app.script_volumeDown(None)
+        self.assertEqual(slider.values["value"], 35.0)
+        self.assertEqual(self.messages, ["Volume: 35 percent."])
+
+    def test_volume_clamps_at_maximum(self):
+        slider = self.volumeSlider(value=98.0)
+        self.app.script_volumeUp(None)
+        self.assertEqual(slider.values["value"], 100.0)
+        self.assertEqual(self.messages, ["Volume: 100 percent."])
+
+    def test_position_slider_is_not_the_volume_slider(self):
+        slider = Node("SLIDER", "")
+        slider.UIARangeValuePattern = types.SimpleNamespace(
+            CurrentValue=65, CurrentMaximum=245, CurrentMinimum=0,
+            CurrentSmallChange=1, CurrentIsReadOnly=False, SetValue=Mock(),
+        )
+        self.selected.append(slider)
+        self.app.script_volumeUp(None)
+        slider.UIARangeValuePattern.SetValue.assert_not_called()
+        self.assertEqual(self.messages, ["Volume control is not available."])
+
+    def test_no_volume_slider_announces_unavailable(self):
+        self.app.script_volumeDown(None)
+        self.assertEqual(self.messages, ["Volume control is not available."])
+
+    def test_inactive_app_ignores_volume_shortcuts(self):
+        self.volumeSlider()
+        self.foreground.processID = 99
+        self.app.script_volumeUp(None)
+        self.app.script_volumeDown(None)
+        self.assertEqual(self.messages, [])
+
+    def playerBar(self, *texts):
+        bar = Node("PANE", children=[Node("STATICTEXT", text) for text in texts])
+        bar.cachedAutomationId = "TransportBar"
+        self.bar = bar
+        return bar
+
+    def gainFocusOnRow(self, name):
+        row = Node("LISTITEM", name)
+        Node("GROUPING", "Content", children=[row])
+        self.app.event_gainFocus(row, lambda: None)
+
+    def test_playing_track_announced_on_focus(self):
+        self.playerBar("Example song", "Artist")
+        self.gainFocusOnRow("Track 1 Example song Artist Album 3 minutes")
+        self.assertEqual(self.messages, ["Currently playing"])
+
+    def test_other_track_not_announced(self):
+        self.playerBar("Example song", "Artist")
+        self.gainFocusOnRow("Track 2 Another song Artist Album 4 minutes")
+        self.assertEqual(self.messages, [])
+
+    def test_artist_line_alone_does_not_mark_a_track(self):
+        self.playerBar("Artist")
+        self.gainFocusOnRow("Track 1 Example song Artist Album 3 minutes")
+        self.assertEqual(self.messages, [])
+
+    def test_no_player_text_no_announcement(self):
+        self.gainFocusOnRow("Track 1 Example song Artist Album 3 minutes")
+        self.assertEqual(self.messages, [])
+
+    def test_track_title_text_strips_number_and_duration(self):
+        self.assertEqual(
+            music.trackTitleText("Track 12 Example song Artist Album 1 hour, 3 minutes"),
+            "example song artist album",
+        )
+        self.assertEqual(
+            music.trackTitleText("Example song Artist 3 minutes, 5 seconds"),
+            "example song artist",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

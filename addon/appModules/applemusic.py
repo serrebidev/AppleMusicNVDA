@@ -361,6 +361,50 @@ def playbackTimes(pattern):
 	return min(max(value - minimum, 0.0), duration), duration
 
 
+def adjustedVolume(pattern, direction):
+	"""Set a volume slider one step in direction; return the new percent or None."""
+	try:
+		if getattr(pattern, "CurrentIsReadOnly", False):
+			return None
+		minimum = float(pattern.CurrentMinimum)
+		maximum = float(pattern.CurrentMaximum)
+		value = float(pattern.CurrentValue)
+		step = 0.0
+		for attribute in ("CurrentSmallChange", "CurrentLargeChange"):
+			try:
+				step = float(getattr(pattern, attribute))
+			except (AttributeError, TypeError, ValueError):
+				step = 0.0
+			if step > 0:
+				break
+	except Exception:
+		return None
+	if maximum <= minimum:
+		return None
+	if step <= 0:
+		step = (maximum - minimum) / 20.0
+	newValue = min(max(value + direction * step, minimum), maximum)
+	try:
+		pattern.SetValue(newValue)
+	except Exception:
+		return None
+	return int(round((newValue - minimum) / (maximum - minimum) * 100))
+
+
+def trackTitleText(name):
+	"""A track row's name without its leading track number or trailing duration.
+
+	What remains starts with the song title, followed by artist and album.
+	"""
+	text = normalizedName(name)
+	text = re.sub(r"^track\s+\d+\s+", "", text)
+	text = re.sub(
+		r"\s+\d+\s+(?:hours?|minutes?|seconds?)(?:,?\s+\d+\s+(?:minutes?|seconds?))*$",
+		"", text,
+	)
+	return text.strip()
+
+
 def ancestors(obj, cache=None):
 	seen = set()
 	visited = []
@@ -770,6 +814,12 @@ class AppModule(appModuleHandler.AppModule):
 		row = trackRow(obj, self.processID)
 		if row:
 			self._rememberTrackPage(row)
+			if row is obj:
+				try:
+					if self._isCurrentlyPlaying(row):
+						ui.message("Currently playing")
+				except Exception:
+					log.debug("Apple Music: currently-playing check failed", exc_info=True)
 			return
 		if sectionFor(obj, self.processID) in {"Player", "Queue", "Lyrics"} or any(parent.role in MENU_ROLES | {Role.DIALOG} for parent in ancestors(obj)):
 			return
@@ -980,6 +1030,108 @@ class AppModule(appModuleHandler.AppModule):
 			ui.message(f"Remaining: {formatPlaybackTime(duration - elapsed)}")
 		else:
 			ui.message(f"Total duration: {formatPlaybackTime(duration)}")
+
+	def _volumePattern(self):
+		"""The player's volume slider RangeValue pattern, never the position slider."""
+		try:
+			client = UIAHandler.handler.clientObject
+			root = client.ElementFromHandleBuildCache(api.getForegroundObject().windowHandle, UIAHandler.handler.baseCacheRequest)
+			sliderType = getattr(UIAHandler, "UIA_SliderControlTypeId", 50014)
+			condition = client.CreatePropertyCondition(UIAHandler.UIA_ControlTypePropertyId, sliderType)
+			elements = root.FindAllBuildCache(UIAHandler.TreeScope_Descendants, condition, UIAHandler.handler.baseCacheRequest)
+		except Exception:
+			log.debug("Apple Music: volume slider lookup failed", exc_info=True)
+			return None
+		if elements:
+			for index in range(min(elements.Length, 40)):
+				obj = UIA(UIAElement=elements.GetElement(index))
+				if obj.processID != self.processID or obj.states & {State.INVISIBLE, State.OFFSCREEN, State.UNAVAILABLE}:
+					continue
+				if obj.role != Role.SLIDER or normalizedName(obj.name) != "volume":
+					continue
+				pattern = getattr(obj, "UIARangeValuePattern", None)
+				if pattern is not None:
+					return pattern
+		return None
+
+	def _adjustVolume(self, direction):
+		if not self._active():
+			return
+		pattern = self._volumePattern()
+		percent = adjustedVolume(pattern, direction) if pattern is not None else None
+		if percent is None:
+			ui.message("Volume control is not available.")
+			return
+		ui.message(f"Volume: {percent} percent.")
+
+	@script(description="Increase the playback volume", gesture="kb:control+upArrow")
+	def script_volumeUp(self, gesture):
+		self._adjustVolume(1)
+
+	@script(description="Decrease the playback volume", gesture="kb:control+downArrow")
+	def script_volumeDown(self, gesture):
+		self._adjustVolume(-1)
+
+	def _playerTrackTexts(self):
+		"""Text the player itself exposes inside the TransportBar.
+
+		Transport labels, times and quality badges are excluded; what remains
+		is the current song's title and artist lines, in tree order.
+		"""
+		texts = []
+		try:
+			client = UIAHandler.handler.clientObject
+			root = client.ElementFromHandleBuildCache(api.getForegroundObject().windowHandle, UIAHandler.handler.baseCacheRequest)
+			element = root.FindFirstBuildCache(
+				UIAHandler.TreeScope_Descendants,
+				client.CreatePropertyCondition(UIAHandler.UIA_AutomationIdPropertyId, "TransportBar"),
+				UIAHandler.handler.baseCacheRequest,
+			)
+			if not element:
+				return texts
+			bar = UIA(UIAElement=element)
+			pending = deque([bar])
+			for unused in range(120):
+				if not pending:
+					break
+				obj = pending.popleft()
+				if obj is not bar:
+					if not isinstance(obj, UIA) or obj.processID != self.processID:
+						continue
+					if obj.states & {State.INVISIBLE, State.OFFSCREEN, State.UNAVAILABLE}:
+						continue
+					if obj.role == Role.STATICTEXT:
+						name = normalizedName(obj.name)
+						if (
+							len(name) >= 2
+							and name not in PLAYER_NAMES | TRANSPORT_NAMES
+							and not re.fullmatch(r"[\d:.,\s]+", name)
+							and not re.fullmatch(r".*\d+\s+(?:hours?|minutes?|seconds?).*", name)
+						):
+							texts.append(name)
+				child = obj.firstChild
+				for childIndex in range(40):
+					if child is None:
+						break
+					pending.append(child)
+					child = child.next
+		except Exception:
+			log.debug("Apple Music: player track text unavailable", exc_info=True)
+		return texts
+
+	def _isCurrentlyPlaying(self, row):
+		"""True only when a player title text starts this row's title text.
+
+		A row's text is title, artist, album in that order, so the current
+		song's title must be its prefix; the artist line never is.
+		"""
+		remainder = trackTitleText(row.name)
+		if not remainder:
+			return False
+		return any(
+			remainder == title or remainder.startswith(title + " ")
+			for title in self._playerTrackTexts()
+		)
 
 	@script(description="Announce the elapsed playback time", gesture="kb:control+shift+e")
 	def script_announceElapsed(self, gesture):

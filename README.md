@@ -18,6 +18,10 @@ Suggest Less.
   The same commands work on the current song from player controls.
 - Hear how far through the current track you are: separate shortcuts announce
   the elapsed time, the remaining time, and the total duration.
+- Adjust the volume with Control+Up Arrow and Control+Down Arrow without
+  moving between tracks, and hear the new volume as a percentage.
+- Hear "Currently playing" after the playing track's name when moving
+  through an album or playlist track list with the arrow keys.
 - Keep existing favorites and Suggest Less preferences when you repeat a shortcut.
 - Read titles and metadata exposed inside Home cards, with fewer duplicate
   labels and grouping announcements. Improved names work with speech and braille.
@@ -71,6 +75,8 @@ These are the add-on's default shortcuts.
 | Control+Alt+Up Arrow | Favorite the focused song or album, or the current song from player controls. |
 | Control+Alt+Shift+Up Arrow | Remove the focused song or album, or the current song, from favorites. |
 | Control+Alt+Down Arrow | Suggest less of the focused song or album, or the current song from player controls. |
+| Control+Up Arrow | Increase the playback volume and announce the new volume. |
+| Control+Down Arrow | Decrease the playback volume and announce the new volume. |
 | Control+Shift+E | Announce the elapsed playback time of the current track. |
 | Control+Shift+R | Announce the remaining playback time of the current track. |
 | Control+Shift+T | Announce the total duration of the current track. |
@@ -122,6 +128,18 @@ starting is the confirmation. If the title is hidden or covered,
 it uses the track's More menu instead. This also works with radio shows presented
 as album tracks. Enter on a track's More button
 opens its menu normally, and other child controls keep their usual action.
+
+### Volume and the playing track
+
+Press **Control+Up Arrow** or **Control+Down Arrow** to raise or lower the
+playback volume. The add-on sets Apple Music's volume control directly and
+announces the new volume as a percentage, so these keys no longer move
+between tracks while a track list has focus.
+
+When you move through an album or playlist track list with the arrow keys,
+NVDA adds “Currently playing” after the name of the track the player is
+playing. The match uses the title the player itself shows, so a different
+track with a different title is never marked.
 
 ### Playback time
 

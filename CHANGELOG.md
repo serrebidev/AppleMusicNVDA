@@ -3,6 +3,24 @@
 Release history previously recorded in the README. Test results and outstanding
 live checks describe each release at the time they were recorded.
 
+## Changes in 0.4.19
+
+- Fixes issue #3: Control+Up Arrow and Control+Down Arrow now adjust the
+  playback volume instead of moving to the previous or next track in a
+  track list. The add-on sets the player's volume slider directly and
+  announces the new volume as a percentage; if no volume control is
+  exposed, it says "Volume control is not available."
+- Also from issue #3: moving through an album or playlist track list with
+  the arrow keys now adds "Currently playing" after the playing track.
+  The match compares the row's title against the title text the player
+  itself exposes in its transport bar; no title is guessed.
+- Code audit clean: no network calls, no new dependencies, bounded UIA
+  scans only, and the volume command writes only to the volume slider's
+  RangeValue pattern (never the position slider).
+- 178 automated tests pass and the package builds. No live NVDA or Apple
+  Music checks were performed; both changes need a live check with a
+  playing multi-track album or playlist before release.
+
 ## Changes in 0.4.18
 
 - The add-on's help page now has a Keyboard shortcuts section listing every
