@@ -3,6 +3,16 @@
 Release history previously recorded in the README. Test results and outstanding
 live checks describe each release at the time they were recorded.
 
+## Changes in 0.4.17
+
+- Adds three shortcuts that announce playback time, requested in issue #1:
+  Control+Shift+E announces the elapsed time, Control+Shift+R the remaining
+  time, and Control+Shift+T the total track duration. Times are read from the
+  player's position slider and spoken in words, for example "1 minute,
+  5 seconds". When nothing is playing, NVDA says "No track is playing."
+- 167 automated tests pass. No live NVDA or Apple Music checks were performed;
+  the new announcements still need a live check with a playing track.
+
 ## Changes in 0.4.16
 
 - The add-on package now carries this version's changes in its manifest, so

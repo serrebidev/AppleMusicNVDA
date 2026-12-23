@@ -332,6 +332,35 @@ def normalizedName(name):
 	return " ".join((name or "").replace("&", "").split()).rstrip(".\u2026").strip().casefold()
 
 
+def formatPlaybackTime(seconds):
+	"""Speak a playback time in words: 65 seconds is "1 minute, 5 seconds"."""
+	seconds = max(0, int(round(seconds)))
+	hours, remainder = divmod(seconds, 3600)
+	minutes, seconds = divmod(remainder, 60)
+	parts = []
+	if hours:
+		parts.append(f"{hours} hour" + ("s" if hours != 1 else ""))
+	if minutes:
+		parts.append(f"{minutes} minute" + ("s" if minutes != 1 else ""))
+	if seconds or not parts:
+		parts.append(f"{seconds} second" + ("s" if seconds != 1 else ""))
+	return ", ".join(parts)
+
+
+def playbackTimes(pattern):
+	"""(elapsed, duration) in seconds from a position slider's RangeValue pattern."""
+	try:
+		minimum = float(pattern.CurrentMinimum)
+		maximum = float(pattern.CurrentMaximum)
+		value = float(pattern.CurrentValue)
+	except (AttributeError, TypeError, ValueError):
+		return None
+	if maximum <= minimum:
+		return None
+	duration = maximum - minimum
+	return min(max(value - minimum, 0.0), duration), duration
+
+
 def ancestors(obj, cache=None):
 	seen = set()
 	visited = []
@@ -895,6 +924,74 @@ class AppModule(appModuleHandler.AppModule):
 	)
 	def script_unfavorite(self, gesture):
 		self._begin("unfavorite")
+
+	def _playbackTimes(self):
+		"""(elapsed, duration, sliderSeen) from the player's position slider.
+
+		The position slider is the player's RangeValue slider. One grouped with
+		the transport controls (a TransportBar ancestor) wins; a named slider
+		such as Volume never beats the unnamed position slider.
+		"""
+		try:
+			client = UIAHandler.handler.clientObject
+			root = client.ElementFromHandleBuildCache(api.getForegroundObject().windowHandle, UIAHandler.handler.baseCacheRequest)
+			# 50014 is the UIA Slider control type if the constant is unavailable.
+			sliderType = getattr(UIAHandler, "UIA_SliderControlTypeId", 50014)
+			condition = client.CreatePropertyCondition(UIAHandler.UIA_ControlTypePropertyId, sliderType)
+			elements = root.FindAllBuildCache(UIAHandler.TreeScope_Descendants, condition, UIAHandler.handler.baseCacheRequest)
+		except Exception:
+			log.debug("Apple Music: position slider lookup failed", exc_info=True)
+			return None, None, False
+		seen = False
+		candidates = []
+		if elements:
+			for index in range(min(elements.Length, 40)):
+				obj = UIA(UIAElement=elements.GetElement(index))
+				if obj.processID != self.processID or obj.states & {State.INVISIBLE, State.OFFSCREEN, State.UNAVAILABLE}:
+					continue
+				if obj.role != Role.SLIDER:
+					continue
+				seen = True
+				pattern = getattr(obj, "UIARangeValuePattern", None)
+				times = playbackTimes(pattern) if pattern is not None else None
+				if times is None:
+					continue
+				inPlayer = any(
+					isinstance(parent, UIA) and parent.UIAElement.cachedAutomationId == "TransportBar"
+					for parent in ancestors(obj)
+				)
+				candidates.append((not inPlayer, bool(obj.name), times))
+		if not candidates:
+			return None, None, seen
+		candidates.sort(key=lambda candidate: candidate[:2])
+		elapsed, duration = candidates[0][2]
+		return elapsed, duration, seen
+
+	def _announcePlaybackTime(self, kind):
+		if not self._active():
+			return
+		elapsed, duration, sliderSeen = self._playbackTimes()
+		if elapsed is None:
+			ui.message("Playback time is not available." if sliderSeen else "No track is playing.")
+			return
+		if kind == "elapsed":
+			ui.message(f"Elapsed: {formatPlaybackTime(elapsed)}")
+		elif kind == "remaining":
+			ui.message(f"Remaining: {formatPlaybackTime(duration - elapsed)}")
+		else:
+			ui.message(f"Total duration: {formatPlaybackTime(duration)}")
+
+	@script(description="Announce the elapsed playback time", gesture="kb:control+shift+e")
+	def script_announceElapsed(self, gesture):
+		self._announcePlaybackTime("elapsed")
+
+	@script(description="Announce the remaining playback time", gesture="kb:control+shift+r")
+	def script_announceRemaining(self, gesture):
+		self._announcePlaybackTime("remaining")
+
+	@script(description="Announce the total track duration", gesture="kb:control+shift+t")
+	def script_announceDuration(self, gesture):
+		self._announcePlaybackTime("duration")
 
 	@script(description="Move to the next Apple Music section", gesture="kb:f6")
 	def script_nextSection(self, gesture):

@@ -16,6 +16,8 @@ Suggest Less.
 - Play the focused album, playlist, or radio-show track with Enter.
 - Favorite a song or album, or suggest less of it, with a keyboard shortcut.
   The same commands work on the current song from player controls.
+- Hear how far through the current track you are: separate shortcuts announce
+  the elapsed time, the remaining time, and the total duration.
 - Keep existing favorites and Suggest Less preferences when you repeat a shortcut.
 - Read titles and metadata exposed inside Home cards, with fewer duplicate
   labels and grouping announcements. Improved names work with speech and braille.
@@ -69,6 +71,9 @@ These are the add-on's default shortcuts.
 | Control+Alt+Up Arrow | Favorite the focused song or album, or the current song from player controls. |
 | Control+Alt+Shift+Up Arrow | Remove the focused song or album, or the current song, from favorites. |
 | Control+Alt+Down Arrow | Suggest less of the focused song or album, or the current song from player controls. |
+| Control+Shift+E | Announce the elapsed playback time of the current track. |
+| Control+Shift+R | Announce the remaining playback time of the current track. |
+| Control+Shift+T | Announce the total duration of the current track. |
 
 To change a shortcut, open NVDA's **Preferences > Input gestures** while Apple
 Music is active, then find the command under **Apple Music**.
@@ -117,6 +122,14 @@ starting is the confirmation. If the title is hidden or covered,
 it uses the track's More menu instead. This also works with radio shows presented
 as album tracks. Enter on a track's More button
 opens its menu normally, and other child controls keep their usual action.
+
+### Playback time
+
+Press **Control+Shift+E** to hear the elapsed time of the current track,
+**Control+Shift+R** for the remaining time, or **Control+Shift+T** for its
+total duration. The add-on reads the position from Apple Music's player and
+speaks it in words, for example “1 minute, 5 seconds”. If nothing is playing,
+NVDA says “No track is playing.”
 
 ### Favorite and Suggest Less
 

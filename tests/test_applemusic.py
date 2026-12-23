@@ -1791,5 +1791,131 @@ class HomeReadingTests(unittest.TestCase):
         self.assertTrue(inner._get_isPresentableFocusAncestor())
 
 
+class PlaybackTimeTests(unittest.TestCase):
+    def setUp(self):
+        self.app = music.AppModule()
+        self.app.processID = 42
+        self.foreground = Node("WINDOW")
+        self.foreground.windowHandle = 123
+        self.selected = []
+        self.messages = []
+        self.root = types.SimpleNamespace(FindAllBuildCache=lambda *args: types.SimpleNamespace(
+            Length=len(self.selected), GetElement=lambda index: self.selected[index].BuildUpdatedCache(music.UIAHandler.handler.baseCacheRequest),
+        ))
+        music.api.getForegroundObject = lambda: self.foreground
+        music.UIAHandler.handler = types.SimpleNamespace(
+            clientObject=types.SimpleNamespace(
+                ElementFromHandleBuildCache=lambda *args: self.root,
+                CreatePropertyCondition=lambda *args: args,
+            ),
+            baseCacheRequest=object(),
+        )
+        music.UIAHandler.UIA_ControlTypePropertyId = 30003
+        music.UIAHandler.UIA_SliderControlTypeId = 50014
+        music.UIAHandler.TreeScope_Descendants = 4
+        music.ui.message = self.messages.append
+
+    def slider(self, value=0.0, maximum=0.0, minimum=0.0, name="", inPlayer=True):
+        slider = Node("SLIDER", name)
+        slider.UIARangeValuePattern = types.SimpleNamespace(
+            CurrentValue=value, CurrentMaximum=maximum, CurrentMinimum=minimum,
+        )
+        if inPlayer:
+            bar = Node("PANE")
+            bar.cachedAutomationId = "TransportBar"
+            bar.firstChild = slider
+            slider.parent = bar
+        self.selected.append(slider)
+        return slider
+
+    def test_format_playback_time(self):
+        cases = {
+            0: "0 seconds",
+            1: "1 second",
+            59: "59 seconds",
+            60: "1 minute",
+            65: "1 minute, 5 seconds",
+            600: "10 minutes",
+            3600: "1 hour",
+            3661: "1 hour, 1 minute, 1 second",
+            7384: "2 hours, 3 minutes, 4 seconds",
+        }
+        for seconds, expected in cases.items():
+            with self.subTest(seconds=seconds):
+                self.assertEqual(music.formatPlaybackTime(seconds), expected)
+
+    def test_elapsed_announced(self):
+        self.slider(value=65, maximum=245)
+        self.app.script_announceElapsed(None)
+        self.assertEqual(self.messages, ["Elapsed: 1 minute, 5 seconds"])
+
+    def test_remaining_announced(self):
+        self.slider(value=65, maximum=245)
+        self.app.script_announceRemaining(None)
+        self.assertEqual(self.messages, ["Remaining: 3 minutes"])
+
+    def test_duration_announced(self):
+        self.slider(value=65, maximum=245)
+        self.app.script_announceDuration(None)
+        self.assertEqual(self.messages, ["Total duration: 4 minutes, 5 seconds"])
+
+    def test_position_offset_by_minimum(self):
+        self.slider(value=125, maximum=305, minimum=60)
+        self.app.script_announceElapsed(None)
+        self.app.script_announceDuration(None)
+        self.assertEqual(self.messages, ["Elapsed: 1 minute, 5 seconds", "Total duration: 4 minutes, 5 seconds"])
+
+    def test_value_beyond_end_is_clamped(self):
+        self.slider(value=300, maximum=245)
+        self.app.script_announceElapsed(None)
+        self.app.script_announceRemaining(None)
+        self.assertEqual(self.messages, ["Elapsed: 4 minutes, 5 seconds", "Remaining: 0 seconds"])
+
+    def test_no_slider_says_no_track_playing(self):
+        self.app.script_announceElapsed(None)
+        self.assertEqual(self.messages, ["No track is playing."])
+
+    def test_unusable_slider_says_time_not_available(self):
+        self.slider(value=0, maximum=0)
+        self.app.script_announceDuration(None)
+        self.assertEqual(self.messages, ["Playback time is not available."])
+
+    def test_slider_without_range_value_says_time_not_available(self):
+        slider = self.slider(value=65, maximum=245)
+        slider.UIARangeValuePattern = None
+        self.app.script_announceElapsed(None)
+        self.assertEqual(self.messages, ["Playback time is not available."])
+
+    def test_named_volume_slider_does_not_beat_position_slider(self):
+        self.slider(value=40, maximum=100, name="Volume")
+        self.slider(value=65, maximum=245)
+        self.app.script_announceElapsed(None)
+        self.assertEqual(self.messages, ["Elapsed: 1 minute, 5 seconds"])
+
+    def test_slider_outside_player_still_found(self):
+        self.slider(value=30, maximum=90, inPlayer=False)
+        self.app.script_announceRemaining(None)
+        self.assertEqual(self.messages, ["Remaining: 1 minute"])
+
+    def test_hidden_slider_ignored(self):
+        slider = self.slider(value=65, maximum=245)
+        slider.states.add("INVISIBLE")
+        self.app.script_announceElapsed(None)
+        self.assertEqual(self.messages, ["No track is playing."])
+
+    def test_foreign_apple_music_window_ignored(self):
+        self.slider(value=65, maximum=245).processID = 99
+        self.app.script_announceElapsed(None)
+        self.assertEqual(self.messages, ["No track is playing."])
+
+    def test_inactive_app_ignores_shortcuts(self):
+        self.slider(value=65, maximum=245)
+        self.foreground.processID = 99
+        self.app.script_announceElapsed(None)
+        self.app.script_announceRemaining(None)
+        self.app.script_announceDuration(None)
+        self.assertEqual(self.messages, [])
+
+
 if __name__ == "__main__":
     unittest.main()
