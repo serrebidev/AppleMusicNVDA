@@ -3,6 +3,14 @@
 Release history previously recorded in the README. Test results and outstanding
 live checks describe each release at the time they were recorded.
 
+## Changes in 0.4.18
+
+- The add-on's help page now has a Keyboard shortcuts section listing every
+  default shortcut in one table, the same table as the project README,
+  requested in issue #2. Documentation only; no behaviour changes.
+- 167 automated tests pass and the package builds. No live NVDA or Apple
+  Music checks were performed; a help-page table needs no live check.
+
 ## Changes in 0.4.17
 
 - Adds three shortcuts that announce playback time, requested in issue #1:
