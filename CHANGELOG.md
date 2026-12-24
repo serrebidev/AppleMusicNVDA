@@ -3,6 +3,24 @@
 Release history previously recorded in the README. Test results and outstanding
 live checks describe each release at the time they were recorded.
 
+## Changes in 0.4.20
+
+- Fixes issue #4: Control+Up Arrow and Control+Down Arrow said "Volume
+  control is not available" and changed nothing while NVDA was running,
+  even though the same keys adjust Apple Music's volume with NVDA off.
+  The volume slider lookup no longer requires the slider to be named
+  exactly "Volume": a name starting with "volume" or an automation id
+  mentioning volume also matches (the position slider matches neither).
+  If no volume slider can be set, the add-on now passes the key through
+  to Apple Music instead of swallowing it, so the app's own volume
+  handling works exactly as it does without NVDA.
+- Code audit clean: no network calls, no new dependencies, bounded UIA
+  scans only, and the volume command still writes only to the volume
+  slider's RangeValue pattern (never the position slider).
+- 182 automated tests pass and the package builds. No live NVDA or Apple
+  Music checks were performed; this fix needs a live check with NVDA
+  running and a track playing before release.
+
 ## Changes in 0.4.19
 
 - Fixes issue #3: Control+Up Arrow and Control+Down Arrow now adjust the

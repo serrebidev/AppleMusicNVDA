@@ -1032,7 +1032,14 @@ class AppModule(appModuleHandler.AppModule):
 			ui.message(f"Total duration: {formatPlaybackTime(duration)}")
 
 	def _volumePattern(self):
-		"""The player's volume slider RangeValue pattern, never the position slider."""
+		"""The player's volume slider RangeValue pattern, never the position slider.
+
+		Issue #4: the live Apple Music volume slider is not reliably named
+		exactly "Volume" (the visible control is the VolumeButton), so a
+		slider also counts when its name starts with "volume" or its
+		automation id mentions volume. The unnamed position slider never
+		matches either test.
+		"""
 		try:
 			client = UIAHandler.handler.clientObject
 			root = client.ElementFromHandleBuildCache(api.getForegroundObject().windowHandle, UIAHandler.handler.baseCacheRequest)
@@ -1047,30 +1054,46 @@ class AppModule(appModuleHandler.AppModule):
 				obj = UIA(UIAElement=elements.GetElement(index))
 				if obj.processID != self.processID or obj.states & {State.INVISIBLE, State.OFFSCREEN, State.UNAVAILABLE}:
 					continue
-				if obj.role != Role.SLIDER or normalizedName(obj.name) != "volume":
+				if obj.role != Role.SLIDER:
+					continue
+				automationId = ""
+				if isinstance(obj, UIA):
+					automationId = (obj.UIAElement.cachedAutomationId or "").casefold()
+				if not normalizedName(obj.name).startswith("volume") and "volume" not in automationId:
 					continue
 				pattern = getattr(obj, "UIARangeValuePattern", None)
 				if pattern is not None:
 					return pattern
 		return None
 
-	def _adjustVolume(self, direction):
+	def _adjustVolume(self, direction, gesture=None):
 		if not self._active():
 			return
 		pattern = self._volumePattern()
 		percent = adjustedVolume(pattern, direction) if pattern is not None else None
 		if percent is None:
+			# Issue #4: Apple Music itself handles Control+Up/Down as volume
+			# keys when NVDA is not running. If the add-on cannot set the
+			# volume slider, pass the key through to the app instead of
+			# swallowing it and leaving the volume unchangeable.
+			if gesture is not None:
+				try:
+					gesture.send()
+				except Exception:
+					log.debug("Apple Music: volume gesture pass-through failed", exc_info=True)
+				else:
+					return
 			ui.message("Volume control is not available.")
 			return
 		ui.message(f"Volume: {percent} percent.")
 
 	@script(description="Increase the playback volume", gesture="kb:control+upArrow")
 	def script_volumeUp(self, gesture):
-		self._adjustVolume(1)
+		self._adjustVolume(1, gesture)
 
 	@script(description="Decrease the playback volume", gesture="kb:control+downArrow")
 	def script_volumeDown(self, gesture):
-		self._adjustVolume(-1)
+		self._adjustVolume(-1, gesture)
 
 	def _playerTrackTexts(self):
 		"""Text the player itself exposes inside the TransportBar.

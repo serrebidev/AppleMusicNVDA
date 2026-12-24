@@ -1993,6 +1993,33 @@ class VolumeAndPlayingTests(unittest.TestCase):
         self.app.script_volumeDown(None)
         self.assertEqual(self.messages, ["Volume control is not available."])
 
+    def test_volume_slider_found_by_longer_name(self):
+        slider = self.volumeSlider()
+        slider.name = "Volume slider"
+        self.app.script_volumeUp(None)
+        self.assertEqual(slider.values["value"], 45.0)
+        self.assertEqual(self.messages, ["Volume: 45 percent."])
+
+    def test_volume_slider_found_by_automation_id(self):
+        slider = self.volumeSlider()
+        slider.name = ""
+        slider.cachedAutomationId = "VolumeSlider"
+        self.app.script_volumeDown(None)
+        self.assertEqual(slider.values["value"], 35.0)
+        self.assertEqual(self.messages, ["Volume: 35 percent."])
+
+    def test_missing_volume_slider_passes_gesture_through(self):
+        gesture = Mock()
+        self.app.script_volumeUp(gesture)
+        gesture.send.assert_called_once_with()
+        self.assertEqual(self.messages, [])
+
+    def test_failed_pass_through_announces_unavailable(self):
+        gesture = Mock()
+        gesture.send.side_effect = RuntimeError("no gesture")
+        self.app.script_volumeDown(gesture)
+        self.assertEqual(self.messages, ["Volume control is not available."])
+
     def test_inactive_app_ignores_volume_shortcuts(self):
         self.volumeSlider()
         self.foreground.processID = 99
