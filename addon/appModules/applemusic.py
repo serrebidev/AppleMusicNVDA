@@ -36,6 +36,10 @@ State = controlTypes.State
 ITEM_ROLES = {Role.LISTITEM, Role.TABLEROW, Role.DATAITEM}
 MENU_ROLES = {Role.POPUPMENU, Role.MENUITEM}
 ACTIONS = {
+	"volume": {
+		"label": "Volume", "names": set(), "undo": set(),
+		"already": "", "success": "",
+	},
 	"play": {
 		"label": "Play", "names": {"play"}, "undo": set(),
 		"already": "", "success": "",
@@ -69,6 +73,8 @@ PLAYER_NAMES = TRANSPORT_NAMES | {
 	"hi-res lossless", "high-resolution lossless", "audio quality",
 	"favorite", "favourite", "undo favorite", "undo favourite",
 }
+# Words Apple Music adds to a track row's name after its title, artist and album.
+ROW_STATUS_WORDS = {"explicit", "clean", "favorited", "favourited"}
 PLAYER_IDS = {
 	"ShuffleButton", "RepeatButton", "TransportControl_PlayPauseStop",
 	"TransportControl_SkipForward", "TransportControl_SkipBack", "AudioBadgeButton", "VolumeButton",
@@ -985,8 +991,8 @@ class AppModule(appModuleHandler.AppModule):
 		try:
 			client = UIAHandler.handler.clientObject
 			root = client.ElementFromHandleBuildCache(api.getForegroundObject().windowHandle, UIAHandler.handler.baseCacheRequest)
-			# 50014 is the UIA Slider control type if the constant is unavailable.
-			sliderType = getattr(UIAHandler, "UIA_SliderControlTypeId", 50014)
+			# 50015 is the UIA Slider control type if the constant is unavailable.
+			sliderType = getattr(UIAHandler, "UIA_SliderControlTypeId", 50015)
 			condition = client.CreatePropertyCondition(UIAHandler.UIA_ControlTypePropertyId, sliderType)
 			elements = root.FindAllBuildCache(UIAHandler.TreeScope_Descendants, condition, UIAHandler.handler.baseCacheRequest)
 		except Exception:
@@ -1031,130 +1037,142 @@ class AppModule(appModuleHandler.AppModule):
 		else:
 			ui.message(f"Total duration: {formatPlaybackTime(duration)}")
 
-	def _volumePattern(self):
-		"""The player's volume slider RangeValue pattern, never the position slider.
-
-		Issue #4: the live Apple Music volume slider is not reliably named
-		exactly "Volume" (the visible control is the VolumeButton), so a
-		slider also counts when its name starts with "volume" or its
-		automation id mentions volume. The unnamed position slider never
-		matches either test.
-		"""
-		try:
-			client = UIAHandler.handler.clientObject
-			root = client.ElementFromHandleBuildCache(api.getForegroundObject().windowHandle, UIAHandler.handler.baseCacheRequest)
-			sliderType = getattr(UIAHandler, "UIA_SliderControlTypeId", 50014)
-			condition = client.CreatePropertyCondition(UIAHandler.UIA_ControlTypePropertyId, sliderType)
-			elements = root.FindAllBuildCache(UIAHandler.TreeScope_Descendants, condition, UIAHandler.handler.baseCacheRequest)
-		except Exception:
-			log.debug("Apple Music: volume slider lookup failed", exc_info=True)
+	def _findByID(self, root, identifier):
+		"""This app's element with an automation ID, or None."""
+		client = UIAHandler.handler.clientObject
+		cache = UIAHandler.handler.baseCacheRequest
+		condition = client.CreatePropertyCondition(UIAHandler.UIA_AutomationIdPropertyId, identifier)
+		element = root.FindFirstBuildCache(UIAHandler.TreeScope_Descendants, condition, cache)
+		if not element:
 			return None
-		if elements:
-			for index in range(min(elements.Length, 40)):
-				obj = UIA(UIAElement=elements.GetElement(index))
-				if obj.processID != self.processID or obj.states & {State.INVISIBLE, State.OFFSCREEN, State.UNAVAILABLE}:
-					continue
-				if obj.role != Role.SLIDER:
-					continue
-				automationId = ""
-				if isinstance(obj, UIA):
-					automationId = (obj.UIAElement.cachedAutomationId or "").casefold()
-				if not normalizedName(obj.name).startswith("volume") and "volume" not in automationId:
-					continue
-				pattern = getattr(obj, "UIARangeValuePattern", None)
-				if pattern is not None:
-					return pattern
-		return None
+		obj = UIA(UIAElement=element)
+		return obj if obj.processID == self.processID else None
 
-	def _adjustVolume(self, direction, gesture=None):
+	def _adjustVolume(self, steps):
+		"""Set Apple Music's volume slider, which exists only in the Volume button's popup.
+
+		The slider keeps working after its popup closes, so the popup opens
+		once and later presses are immediate. The key itself is never passed
+		on: from a track list, Apple Music moves to another track with it.
+		"""
 		if not self._active():
 			return
-		pattern = self._volumePattern()
-		percent = adjustedVolume(pattern, direction) if pattern is not None else None
-		if percent is None:
-			# Issue #4: Apple Music itself handles Control+Up/Down as volume
-			# keys when NVDA is not running. If the add-on cannot set the
-			# volume slider, pass the key through to the app instead of
-			# swallowing it and leaving the volume unchangeable.
-			if gesture is not None:
-				try:
-					gesture.send()
-				except Exception:
-					log.debug("Apple Music: volume gesture pass-through failed", exc_info=True)
-				else:
-					return
-			ui.message("Volume control is not available.")
+		operation = self._operation
+		if operation is not None:
+			if operation["action"] == "volume":
+				operation["steps"] += steps
+			else:
+				ui.message(f"{self._action()['label']} is already in progress.")
 			return
-		ui.message(f"Volume: {percent} percent.")
+		try:
+			root = UIAHandler.handler.clientObject.ElementFromHandleBuildCache(
+				api.getForegroundObject().windowHandle, UIAHandler.handler.baseCacheRequest)
+			button = self._findByID(root, "VolumeButton")
+			buttonID = tuple(button.UIAElement.GetRuntimeId()) if button else None
+			slider = self._findByID(root, "VolumeSlider")
+			if slider is not None:
+				self._volume = (buttonID, slider.UIARangeValuePattern)
+			known = getattr(self, "_volume", None)
+			if known is not None and known[0] == buttonID:
+				percent = adjustedVolume(known[1], steps)
+				if percent is not None:
+					ui.message(f"Volume: {percent} percent.")
+					return
+			self._volume = None
+			if button is None or not button.UIAInvokePattern:
+				ui.message("Volume control is not available.")
+				return
+			original = self._focus()
+			self._generation += 1
+			self._navigationGeneration += 1
+			self._operation = {
+				"action": "volume", "original": original, "restore": original is not None, "openedMenu": False,
+				"steps": steps, "root": root, "button": buttonID, "deadline": time.monotonic() + 1.5,
+			}
+			button.UIAInvokePattern.Invoke()
+			self._later(self._waitForVolume, 30)
+		except Exception:
+			log.debug("Apple Music: volume lookup failed", exc_info=True)
+			if self._operation is not None:
+				self._finish("Volume control is not available.")
+			else:
+				ui.message("Volume control is not available.")
+
+	def _waitForVolume(self):
+		slider = self._findByID(self._operation["root"], "VolumeSlider")
+		pattern = slider.UIARangeValuePattern if slider is not None else None
+		if pattern is None:
+			if time.monotonic() < self._operation["deadline"]:
+				self._later(self._waitForVolume, 30)
+			else:
+				self._finish("Volume control is not available.")
+			return
+		self._volume = (self._operation["button"], pattern)
+		# Close through UIA: Escape while Control is still held opens Start.
+		walker = UIAHandler.handler.clientObject.RawViewWalker
+		element = slider.UIAElement
+		for unused in range(6):
+			element = walker.GetParentElement(element)
+			if not element:
+				break
+			if element.CurrentClassName == "Popup":
+				window = element.GetCurrentPattern(UIAHandler.UIA_WindowPatternId)
+				window.QueryInterface(UIAHandler.IUIAutomationWindowPattern).Close()
+				break
+		self._operation["deadline"] = time.monotonic() + 1.0
+		self._later(self._waitForVolumeClosed, 50)
+
+	def _waitForVolumeClosed(self):
+		if self._findByID(self._operation["root"], "VolumeSlider") is not None and time.monotonic() < self._operation["deadline"]:
+			self._later(self._waitForVolumeClosed, 50)
+			return
+		percent = adjustedVolume(self._volume[1], self._operation["steps"])
+		self._finish("Volume control is not available." if percent is None else f"Volume: {percent} percent.")
 
 	@script(description="Increase the playback volume", gesture="kb:control+upArrow")
 	def script_volumeUp(self, gesture):
-		self._adjustVolume(1, gesture)
+		self._adjustVolume(1)
 
 	@script(description="Decrease the playback volume", gesture="kb:control+downArrow")
 	def script_volumeDown(self, gesture):
-		self._adjustVolume(-1, gesture)
+		self._adjustVolume(-1)
 
-	def _playerTrackTexts(self):
-		"""Text the player itself exposes inside the TransportBar.
+	def _playingTrack(self):
+		"""(title, artist line) of the current song as the player shows them, or None.
 
-		Transport labels, times and quality badges are excluded; what remains
-		is the current song's title and artist lines, in tree order.
+		The player's LCD holds two ScrollingText elements in tree order: the
+		title, then "artist \u2014 album".
 		"""
-		texts = []
-		try:
-			client = UIAHandler.handler.clientObject
-			root = client.ElementFromHandleBuildCache(api.getForegroundObject().windowHandle, UIAHandler.handler.baseCacheRequest)
-			element = root.FindFirstBuildCache(
-				UIAHandler.TreeScope_Descendants,
-				client.CreatePropertyCondition(UIAHandler.UIA_AutomationIdPropertyId, "TransportBar"),
-				UIAHandler.handler.baseCacheRequest,
-			)
-			if not element:
-				return texts
-			bar = UIA(UIAElement=element)
-			pending = deque([bar])
-			for unused in range(120):
-				if not pending:
-					break
-				obj = pending.popleft()
-				if obj is not bar:
-					if not isinstance(obj, UIA) or obj.processID != self.processID:
-						continue
-					if obj.states & {State.INVISIBLE, State.OFFSCREEN, State.UNAVAILABLE}:
-						continue
-					if obj.role == Role.STATICTEXT:
-						name = normalizedName(obj.name)
-						if (
-							len(name) >= 2
-							and name not in PLAYER_NAMES | TRANSPORT_NAMES
-							and not re.fullmatch(r"[\d:.,\s]+", name)
-							and not re.fullmatch(r".*\d+\s+(?:hours?|minutes?|seconds?).*", name)
-						):
-							texts.append(name)
-				child = obj.firstChild
-				for childIndex in range(40):
-					if child is None:
-						break
-					pending.append(child)
-					child = child.next
-		except Exception:
-			log.debug("Apple Music: player track text unavailable", exc_info=True)
-		return texts
+		client = UIAHandler.handler.clientObject
+		cache = UIAHandler.handler.baseCacheRequest
+		root = client.ElementFromHandleBuildCache(api.getForegroundObject().windowHandle, cache)
+		byID = lambda identifier: client.CreatePropertyCondition(UIAHandler.UIA_AutomationIdPropertyId, identifier)
+		display = root.FindFirstBuildCache(UIAHandler.TreeScope_Descendants, byID("LCD"), cache)
+		if not display:
+			return None
+		texts = display.FindAllBuildCache(UIAHandler.TreeScope_Descendants, byID("ScrollingText"), cache)
+		if not texts or texts.Length < 2:
+			return None
+		return texts.GetElement(0).cachedName, texts.GetElement(texts.Length - 1).cachedName
 
 	def _isCurrentlyPlaying(self, row):
-		"""True only when a player title text starts this row's title text.
+		"""True only when the row holds the playing title followed by its artist.
 
-		A row's text is title, artist, album in that order, so the current
-		song's title must be its prefix; the artist line never is.
+		The title alone is not enough: "Song" also starts "Song (Extended Mix)".
+		Album rows can leave the artist out, so only status words may follow then.
 		"""
-		remainder = trackTitleText(row.name)
-		if not remainder:
+		playing = self._playingTrack()
+		if playing is None:
 			return False
-		return any(
-			remainder == title or remainder.startswith(title + " ")
-			for title in self._playerTrackTexts()
-		)
+		title = normalizedName(playing[0])
+		artist = normalizedName(re.split(r"\s\u2014\s", playing[1] or "")[0])
+		text = trackTitleText(row.name)
+		if not title or not (text + " ").startswith(title + " "):
+			return False
+		rest = text[len(title):].strip()
+		if artist and (rest + " ").startswith(artist + " "):
+			return True
+		return set(rest.split()) <= ROW_STATUS_WORDS
 
 	@script(description="Announce the elapsed playback time", gesture="kb:control+shift+e")
 	def script_announceElapsed(self, gesture):

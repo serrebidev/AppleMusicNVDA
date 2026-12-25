@@ -1811,7 +1811,7 @@ class PlaybackTimeTests(unittest.TestCase):
             baseCacheRequest=object(),
         )
         music.UIAHandler.UIA_ControlTypePropertyId = 30003
-        music.UIAHandler.UIA_SliderControlTypeId = 50014
+        music.UIAHandler.UIA_SliderControlTypeId = 50015
         music.UIAHandler.TreeScope_Descendants = 4
         music.ui.message = self.messages.append
 
@@ -1923,115 +1923,138 @@ class VolumeAndPlayingTests(unittest.TestCase):
         self.app.processID = 42
         self.foreground = Node("WINDOW")
         self.foreground.windowHandle = 123
-        self.selected = []
+        self.elements = {}
         self.messages = []
-        self.bar = None
-        self.root = types.SimpleNamespace(
-            FindAllBuildCache=lambda *args: types.SimpleNamespace(
-                Length=len(self.selected), GetElement=lambda index: self.selected[index].BuildUpdatedCache(music.UIAHandler.handler.baseCacheRequest),
-            ),
-            FindFirstBuildCache=lambda *args: self.bar.BuildUpdatedCache(music.UIAHandler.handler.baseCacheRequest) if self.bar is not None else None,
-        )
+        self.pending = []
+        self.focus = Node("LISTITEM", "Song")
+        self.root = types.SimpleNamespace(FindFirstBuildCache=lambda scope, condition, cache: (
+            self.elements[condition[1]].BuildUpdatedCache(cache) if condition[1] in self.elements else None))
         music.api.getForegroundObject = lambda: self.foreground
         music.UIAHandler.handler = types.SimpleNamespace(
             clientObject=types.SimpleNamespace(
+                GetFocusedElement=lambda: self.focus,
                 ElementFromHandleBuildCache=lambda *args: self.root,
                 CreatePropertyCondition=lambda *args: args,
+                RawViewWalker=types.SimpleNamespace(GetParentElement=lambda element: element.parent),
             ),
             baseCacheRequest=object(),
         )
-        music.UIAHandler.UIA_ControlTypePropertyId = 30003
-        music.UIAHandler.UIA_SliderControlTypeId = 50014
         music.UIAHandler.UIA_AutomationIdPropertyId = 30011
+        music.UIAHandler.UIA_WindowPatternId = 10009
+        music.UIAHandler.IUIAutomationWindowPattern = object()
         music.UIAHandler.TreeScope_Descendants = 4
+        music.core.callLater = lambda delay, callback: self.pending.append(callback)
         music.ui.message = self.messages.append
         music.braille.handler = Mock()
+        self.volume = {"value": 0.5}
+        self.button = Node("BUTTON", "Volume")
+        self.button.UIAInvokePattern.Invoke = Mock(side_effect=self.openPopup)
+        self.elements["VolumeButton"] = self.button
 
-    def volumeSlider(self, value=40.0, maximum=100.0, minimum=0.0, smallChange=5.0):
-        slider = Node("SLIDER", "Volume")
-        values = {"value": value}
-        def setValue(newValue):
-            values["value"] = newValue
-        slider.UIARangeValuePattern = types.SimpleNamespace(
-            CurrentValue=value, CurrentMaximum=maximum, CurrentMinimum=minimum,
-            CurrentSmallChange=smallChange, CurrentIsReadOnly=False, SetValue=setValue,
-        )
-        slider.values = values
-        self.selected.append(slider)
+    def openPopup(self):
+        """The slider exists only while the Volume popup is open, as captured live."""
+        test = self
+        class Pattern:
+            CurrentMinimum, CurrentMaximum = 0.0, 1.0
+            CurrentSmallChange, CurrentIsReadOnly = 0.1, False
+            CurrentValue = property(lambda self: test.volume["value"])
+            def SetValue(self, value):
+                test.volume["value"] = value
+        slider = Node("SLIDER")
+        slider.UIARangeValuePattern = Pattern()
+        popup = Node("WINDOW", "Pop-up", children=[Node("PANE", children=[slider])])
+        popup.CurrentClassName = "Popup"
+        popup.firstChild.CurrentClassName = "Flyout"
+        window = types.SimpleNamespace(Close=Mock(side_effect=lambda: self.elements.pop("VolumeSlider")))
+        popup.GetCurrentPattern = lambda pattern: types.SimpleNamespace(QueryInterface=lambda interface: window)
+        self.elements["VolumeSlider"] = slider
         return slider
 
-    def test_volume_up_sets_slider_and_announces_percent(self):
-        slider = self.volumeSlider()
-        self.app.script_volumeUp(None)
-        self.assertEqual(slider.values["value"], 45.0)
-        self.assertEqual(self.messages, ["Volume: 45 percent."])
+    def drain(self):
+        for unused in range(200):
+            if not self.pending:
+                return
+            self.pending.pop(0)()
+        self.fail("Callbacks did not finish")
 
-    def test_volume_down_sets_slider_and_announces_percent(self):
-        slider = self.volumeSlider()
+    def test_first_press_uses_popup_closes_it_and_restores_focus(self):
+        self.app.script_volumeUp(None)
+        self.drain()
+        self.assertAlmostEqual(self.volume["value"], 0.6)
+        self.assertEqual(self.messages, ["Volume: 60 percent."])
+        self.assertNotIn("VolumeSlider", self.elements)
+        self.focus.setFocus.assert_called_once_with()
+        self.assertIsNone(self.app._operation)
+
+    def test_later_press_does_not_open_popup_again(self):
+        self.app.script_volumeUp(None)
+        self.drain()
         self.app.script_volumeDown(None)
-        self.assertEqual(slider.values["value"], 35.0)
-        self.assertEqual(self.messages, ["Volume: 35 percent."])
+        self.assertEqual(self.pending, [])
+        self.button.UIAInvokePattern.Invoke.assert_called_once_with()
+        self.assertEqual(self.messages, ["Volume: 60 percent.", "Volume: 50 percent."])
+
+    def test_presses_while_popup_opens_are_counted(self):
+        for unused in range(3):
+            self.app.script_volumeDown(None)
+        self.drain()
+        self.button.UIAInvokePattern.Invoke.assert_called_once_with()
+        self.assertEqual(self.messages, ["Volume: 20 percent."])
+
+    def test_new_player_button_looks_the_slider_up_again(self):
+        self.app.script_volumeUp(None)
+        self.drain()
+        self.elements["VolumeButton"] = Node("BUTTON", "Volume")
+        self.elements["VolumeButton"].UIAInvokePattern.Invoke = Mock(side_effect=self.openPopup)
+        self.app.script_volumeUp(None)
+        self.drain()
+        self.elements["VolumeButton"].UIAInvokePattern.Invoke.assert_called_once_with()
+        self.assertEqual(self.messages[-1], "Volume: 70 percent.")
+
+    def test_popup_opened_by_user_stays_open(self):
+        self.openPopup()
+        self.app.script_volumeUp(None)
+        self.assertEqual(self.messages, ["Volume: 60 percent."])
+        self.assertIn("VolumeSlider", self.elements)
+        self.button.UIAInvokePattern.Invoke.assert_not_called()
 
     def test_volume_clamps_at_maximum(self):
-        slider = self.volumeSlider(value=98.0)
+        self.volume["value"] = 0.95
         self.app.script_volumeUp(None)
-        self.assertEqual(slider.values["value"], 100.0)
+        self.drain()
         self.assertEqual(self.messages, ["Volume: 100 percent."])
 
-    def test_position_slider_is_not_the_volume_slider(self):
-        slider = Node("SLIDER", "")
-        slider.UIARangeValuePattern = types.SimpleNamespace(
-            CurrentValue=65, CurrentMaximum=245, CurrentMinimum=0,
-            CurrentSmallChange=1, CurrentIsReadOnly=False, SetValue=Mock(),
-        )
-        self.selected.append(slider)
-        self.app.script_volumeUp(None)
-        slider.UIARangeValuePattern.SetValue.assert_not_called()
-        self.assertEqual(self.messages, ["Volume control is not available."])
-
-    def test_no_volume_slider_announces_unavailable(self):
-        self.app.script_volumeDown(None)
-        self.assertEqual(self.messages, ["Volume control is not available."])
-
-    def test_volume_slider_found_by_longer_name(self):
-        slider = self.volumeSlider()
-        slider.name = "Volume slider"
-        self.app.script_volumeUp(None)
-        self.assertEqual(slider.values["value"], 45.0)
-        self.assertEqual(self.messages, ["Volume: 45 percent."])
-
-    def test_volume_slider_found_by_automation_id(self):
-        slider = self.volumeSlider()
-        slider.name = ""
-        slider.cachedAutomationId = "VolumeSlider"
-        self.app.script_volumeDown(None)
-        self.assertEqual(slider.values["value"], 35.0)
-        self.assertEqual(self.messages, ["Volume: 35 percent."])
-
-    def test_missing_volume_slider_passes_gesture_through(self):
+    def test_key_is_never_passed_to_the_track_list(self):
+        del self.elements["VolumeButton"]
         gesture = Mock()
-        self.app.script_volumeUp(gesture)
-        gesture.send.assert_called_once_with()
-        self.assertEqual(self.messages, [])
-
-    def test_failed_pass_through_announces_unavailable(self):
-        gesture = Mock()
-        gesture.send.side_effect = RuntimeError("no gesture")
         self.app.script_volumeDown(gesture)
+        gesture.send.assert_not_called()
         self.assertEqual(self.messages, ["Volume control is not available."])
+
+    def test_popup_without_slider_gives_up(self):
+        self.button.UIAInvokePattern.Invoke = Mock()
+        with patch.object(music.time, "monotonic", side_effect=range(100)):
+            self.app.script_volumeUp(None)
+            self.drain()
+        self.assertEqual(self.messages, ["Volume control is not available."])
+        self.assertIsNone(self.app._operation)
 
     def test_inactive_app_ignores_volume_shortcuts(self):
-        self.volumeSlider()
         self.foreground.processID = 99
         self.app.script_volumeUp(None)
         self.app.script_volumeDown(None)
         self.assertEqual(self.messages, [])
+        self.button.UIAInvokePattern.Invoke.assert_not_called()
 
     def playerBar(self, *texts):
-        bar = Node("PANE", children=[Node("STATICTEXT", text) for text in texts])
-        bar.cachedAutomationId = "TransportBar"
-        self.bar = bar
-        return bar
+        """The player's LCD with its ScrollingText elements, as captured live."""
+        cache = music.UIAHandler.handler.baseCacheRequest
+        nodes = [Node("STATICTEXT", text).BuildUpdatedCache(cache) for text in texts]
+        self.lcd = Node("PANE")
+        self.lcd.cachedAutomationId = "LCD"
+        self.lcd.FindAllBuildCache = lambda *args: types.SimpleNamespace(
+            Length=len(nodes), GetElement=lambda index: nodes[index])
+        self.elements["LCD"] = self.lcd
 
     def gainFocusOnRow(self, name):
         row = Node("LISTITEM", name)
@@ -2039,18 +2062,23 @@ class VolumeAndPlayingTests(unittest.TestCase):
         self.app.event_gainFocus(row, lambda: None)
 
     def test_playing_track_announced_on_focus(self):
-        self.playerBar("Example song", "Artist")
-        self.gainFocusOnRow("Track 1 Example song Artist Album 3 minutes")
+        self.playerBar("Waiting", "Syn Cole & Kazhi \u2014 Waiting - Single")
+        self.gainFocusOnRow("Track 1 Waiting Syn Cole & Kazhi Waiting - Single Favourited 2 minutes, 47 seconds")
+        self.assertEqual(self.messages, ["Currently playing"])
+
+    def test_playing_album_row_without_artist(self):
+        self.playerBar("Example song", "Artist \u2014 Album")
+        self.gainFocusOnRow("Track 1 Example song Explicit 3 minutes")
         self.assertEqual(self.messages, ["Currently playing"])
 
     def test_other_track_not_announced(self):
-        self.playerBar("Example song", "Artist")
+        self.playerBar("Example song", "Artist \u2014 Album")
         self.gainFocusOnRow("Track 2 Another song Artist Album 4 minutes")
         self.assertEqual(self.messages, [])
 
-    def test_artist_line_alone_does_not_mark_a_track(self):
-        self.playerBar("Artist")
-        self.gainFocusOnRow("Track 1 Example song Artist Album 3 minutes")
+    def test_longer_title_of_same_artist_not_announced(self):
+        self.playerBar("Chasing Dawn", "Adithya \u2014 Chasing Dawn - Single")
+        self.gainFocusOnRow("Track 1 Chasing Dawn (Extended Mix) Adithya Chasing Dawn (Incl. Extended Mix) Favourited 5 minutes, 32 seconds")
         self.assertEqual(self.messages, [])
 
     def test_no_player_text_no_announcement(self):

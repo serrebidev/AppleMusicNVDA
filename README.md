@@ -134,14 +134,13 @@ opens its menu normally, and other child controls keep their usual action.
 Press **Control+Up Arrow** or **Control+Down Arrow** to raise or lower the
 playback volume. The add-on sets Apple Music's volume control directly and
 announces the new volume as a percentage, so these keys no longer move
-between tracks while a track list has focus. If the add-on cannot reach
-the volume control, it passes the key through to Apple Music, which
-handles it as a volume key itself.
+between tracks while a track list has focus. Apple Music only shows
+that control in the popup of its Volume button, so the first press opens and
+closes the popup for you and takes a moment. Later presses are immediate.
 
 When you move through an album or playlist track list with the arrow keys,
 NVDA adds “Currently playing” after the name of the track the player is
-playing. The match uses the title the player itself shows, so a different
-track with a different title is never marked.
+playing. The match uses the title and artist the player itself shows.
 
 ### Playback time
 
