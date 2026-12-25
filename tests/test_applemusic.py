@@ -415,6 +415,36 @@ class SuggestLessTests(unittest.TestCase):
         favourite.UIAInvokePattern.Invoke.assert_not_called()
         self.assertEqual(self.messages[-1], "Not a favorite.")
 
+    def test_submenu_opened_by_mouse_pointer_does_not_hide_the_command(self):
+        """Live: "Add to Playlist" opened under the pointer, took focus and stayed open."""
+        row = self.focus
+        self.app.script_unfavorite(None)
+        self.tick()
+        favourite = self.favouriteToggle(music.UIAHandler.ToggleState_Off)
+        menu = self.openMenu(favourite, Node("MENUITEM", "Add to Playlist"))
+        playlist = Node("MENUITEM", "New Playlist")
+        submenu = Node("POPUPMENU", children=[playlist])
+        self.focus = playlist
+        openMenus = [menu, submenu]
+        for flyout in list(openMenus):
+            flyout.cachedClassName = flyout.CurrentClassName = "MenuFlyout"
+            popup = Node("WINDOW", "Pop-up", children=[flyout])
+            popup.CurrentClassName = "Popup"
+            window = types.SimpleNamespace(Close=lambda flyout=flyout: (openMenus.remove(flyout), setattr(self, "focus", row)))
+            popup.GetCurrentPattern = lambda pattern, window=window: types.SimpleNamespace(QueryInterface=lambda interface: window)
+        client = music.UIAHandler.handler.clientObject
+        client.RawViewWalker = types.SimpleNamespace(GetParentElement=lambda element: element.parent)
+        music.UIAHandler.UIA_WindowPatternId = 10009
+        music.UIAHandler.IUIAutomationWindowPattern = object()
+        cache = music.UIAHandler.handler.baseCacheRequest
+        self.root.FindAllBuildCache = lambda *args: types.SimpleNamespace(
+            Length=len(openMenus), GetElement=lambda index: openMenus[index].BuildUpdatedCache(cache))
+        self.drain()
+        self.assertEqual(openMenus, [])
+        self.assertNotIn("escape", self.keys)
+        self.assertEqual(self.messages, ["Not a favorite."])
+        row.setFocus.assert_called_once_with()
+
     def test_escape_return_after_unchanged_favorite_is_quiet(self):
         row = self.focus
         rowList = Node("LIST", children=[row])
@@ -807,8 +837,33 @@ class SuggestLessTests(unittest.TestCase):
             self.assertEqual(self.app._navigationGeneration, generation)
         self.drain()
         self.assertIs(self.focus, self.song)
-        # One track-only probe and one fallback scan, shared by every repeat.
-        self.assertEqual(reads.call_count, 2)
+        # One track probe, one page probe and one fallback scan, shared by every repeat.
+        self.assertEqual(reads.call_count, 3)
+
+    def test_f6_reaches_a_page_without_tracks_without_global_scan(self):
+        self.navigationFixture()
+        card = Node("LISTITEM", "Album card")
+        hidden = Node("BUTTON", "See All")
+        hidden.states.add("OFFSCREEN")
+        breadcrumb, page = Node("GROUPING"), Node("GROUPING", "New", children=[hidden, card])
+        breadcrumb.cachedAutomationId = "NavigationBreadcrumbBar"
+        breadcrumb.cachedClassName = page.cachedClassName = "LandmarkTarget"
+        cache = music.UIAHandler.handler.baseCacheRequest
+        found = lambda *nodes: types.SimpleNamespace(
+            Length=len(nodes), GetElement=lambda index: nodes[index].BuildUpdatedCache(cache))
+        page.FindAllBuildCache = lambda *args: found(Node("GROUPING", "Shelf"), hidden, card)
+        def read(scope, condition, request):
+            if condition == (30012, "LandmarkTarget"):
+                return found(breadcrumb, page)
+            self.assertNotEqual(condition, (30009, True), "Global scan")
+            return found()
+        self.root.FindAllBuildCache = read
+        card.setFocus.side_effect = lambda: setattr(self, "focus", card)
+        self.focus = self.player
+        self.app.script_nextSection(None)
+        self.drain()
+        self.assertIs(self.focus, card)
+        self.assertEqual(self.messages, ["Main content"])
 
     def test_live_search_button_name_and_identifier(self):
         self.assertEqual(music.sectionFor(Node("BUTTON", "Click to search"), 42), "Search")
@@ -1175,6 +1230,7 @@ class SuggestLessTests(unittest.TestCase):
         player.cachedAutomationId = "TransportBar"
         player.FindFirstBuildCache = Mock(side_effect=AssertionError("searched the player"))
         content = Node("GROUPING", "Radio")
+        player.cachedClassName = content.cachedClassName = "LandmarkTarget"
         content.FindFirstBuildCache = lambda scope, condition, cache: card.BuildUpdatedCache(cache)
         self.selected = [radio]
         self.root.FindAllBuildCache = lambda *args: types.SimpleNamespace(
@@ -1601,6 +1657,24 @@ class HomeReadingTests(unittest.TestCase):
         }}
         self.assertEqual(music.shelfNamesFromResponse(grouping), {"On Air Now": ["Apple Music 1"]})
         self.assertEqual(music.shelfNamesFromResponse(recommendations), {"Playlists Made for You": ["Get Up!"]})
+
+    def test_station_banner_reads_its_station(self):
+        radio = {"resources": {"editorial-elements": {
+            "1": {"attributes": {"editorialElementKind": "385", "name": "Hear Nonstop Music"}, "relationships": {"children": {"data": [
+                {"type": "editorial-elements", "id": "2"}]}}},
+            "2": {"attributes": {"editorialElementKind": "394", "designTag": "Listen Now", "link": {
+                "label": "Holiday Hits Radio Brick 1", "url": "musics://music.apple.com/us/station/ra.1"}}, "relationships": {"contents": {"data": []}}},
+        }}}
+        shelves = music.shelfNamesFromResponse(radio, {"ra.1": "Holiday Hits"})
+        self.assertEqual(shelves, {"Hear Nonstop Music": ["Holiday Hits"]})
+        self.assertEqual(music.shelfNamesFromResponse(radio), {"Hear Nonstop Music": [None]})
+        card = music.HomeCard("LISTITEM", "Listen Now", [Node("GROUPING", "Listen Now")])
+        card.positionInfo = {"indexInGroup": 1, "similarItemsInGroup": 1}
+        Node("GROUPING", "Hear Nonstop Music", children=[Node("LIST", children=[card])])
+        with patch.object(music, "cachedShelves", return_value=shelves):
+            self.assertEqual(card._get_name(), "Holiday Hits, Listen Now")
+        with patch.object(music, "cachedShelves", return_value={}):
+            self.assertEqual(card._get_name(), "Listen Now")
 
     def test_type_name_radio_card_reads_as_live_station(self):
         card = self.card("AMP.Services.CommonModels.LiveRadioGridLockup",

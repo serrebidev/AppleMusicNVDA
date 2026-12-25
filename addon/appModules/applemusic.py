@@ -66,7 +66,7 @@ ACTIONS = {
 }
 COMMAND_NAMES = set().union(*(action["names"] | action["undo"] for action in ACTIONS.values()))
 MORE_NAMES = {"action", "more", "more options", "more actions"}
-TRANSPORT_NAMES = {"shuffle", "repeat", "play", "pause", "play/pause", "skip forwards", "skip backwards", "next", "previous"}
+TRANSPORT_NAMES = {"shuffle", "repeat", "play", "pause", "play/pause", "skip forwards", "skip back", "skip backwards", "do not repeat", "next", "previous"}
 SECTION_ORDER = ("Search", "Sidebar", "Player", "Main content", "Queue", "Lyrics")
 PLAYER_NAMES = TRANSPORT_NAMES | {
 	"volume", "airplay", "mute", "lyrics", "queue", "playing next", "lossless",
@@ -456,6 +456,23 @@ def focusedMenu(obj, processID):
 	return None
 
 
+def closePopup(element):
+	"""Close the WinUI popup holding a UIA element; True if there was one.
+
+	Not Escape: with Control still held from the shortcut, that opens Start.
+	"""
+	walker = UIAHandler.handler.clientObject.RawViewWalker
+	for unused in range(6):
+		element = walker.GetParentElement(element)
+		if not element:
+			break
+		if element.CurrentClassName == "Popup":
+			window = element.GetCurrentPattern(UIAHandler.UIA_WindowPatternId)
+			window.QueryInterface(UIAHandler.IUIAutomationWindowPattern).Close()
+			return True
+	return False
+
+
 def menuCommands(root, processID):
 	"""Inspect only the open menu. Never open submenus or scan the app globally."""
 	commands = {}
@@ -589,9 +606,17 @@ SHELF_CACHE = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Packages", "Appl
 _shelfCache = {"key": None, "shelves": {}}
 
 
-def shelfNamesFromResponse(data):
+def stationNames(data):
+	return {
+		identifier: (station.get("attributes") or {}).get("name")
+		for identifier, station in ((data.get("resources") or {}).get("stations") or {}).items()
+	}
+
+
+def shelfNamesFromResponse(data, stations=None):
 	"""Map each shelf title to its item names, in display order."""
 	resources = data.get("resources") or {}
+	stations = stationNames(data) if stations is None else stations
 
 	def resolve(ref):
 		return (resources.get(ref.get("type")) or {}).get(ref.get("id")) or ref
@@ -599,21 +624,30 @@ def shelfNamesFromResponse(data):
 	def itemName(ref):
 		return (resolve(ref).get("attributes") or {}).get("name")
 
+	def linkedStation(element):
+		"""Radio's banners name no item, only a link to a station."""
+		link = (element.get("attributes") or {}).get("link") or {}
+		return stations.get((link.get("url") or "").rstrip("/").rsplit("/", 1)[-1])
+
 	shelves = {}
 	for group in resources.values():
 		for resource in group.values():
-			title = (resource.get("attributes") or {}).get("title")
+			attributes = resource.get("attributes") or {}
+			relations = resource.get("relationships") or {}
+			title = attributes.get("title")
 			if isinstance(title, dict):
 				title = title.get("stringForDisplay")
+			if title is None and "editorialElementKind" in attributes and relations.get("children"):
+				title = attributes.get("name")
 			if not isinstance(title, str) or not title.strip():
 				continue
-			relations = resource.get("relationships") or {}
 			names = [itemName(ref) for ref in (relations.get("contents") or {}).get("data") or []]
 			if not names:
 				# Editorial shelves such as On Air Now wrap each item in a child element.
 				for child in (relations.get("children") or {}).get("data") or []:
-					contents = ((resolve(child).get("relationships") or {}).get("contents") or {}).get("data") or []
-					names.append(itemName(contents[0]) if contents else None)
+					element = resolve(child)
+					contents = ((element.get("relationships") or {}).get("contents") or {}).get("data") or []
+					names.append(itemName(contents[0]) if contents else linkedStation(element))
 			if names:
 				shelves[" ".join(title.split())] = names
 	return shelves
@@ -630,12 +664,19 @@ def cachedShelves():
 	files.sort()
 	key = tuple(files)
 	if key != _shelfCache["key"]:
-		shelves = {}
+		shelves, stations, responses = {}, {}, []
 		for unused, path in files:  # Oldest first so newer responses win.
 			try:
 				with open(path, encoding="utf-8") as file:
-					shelves.update(shelfNamesFromResponse(json.load(file)))
+					data = json.load(file)
+				stations.update(stationNames(data))
+				responses.append((path, data))
 			except (OSError, ValueError, AttributeError, TypeError):
+				log.debug("Apple Music: unreadable cache %s", path, exc_info=True)
+		for path, data in responses:
+			try:
+				shelves.update(shelfNamesFromResponse(data, stations))
+			except (AttributeError, TypeError):
 				log.debug("Apple Music: unreadable cache %s", path, exc_info=True)
 		_shelfCache.update(key=key, shelves=shelves)
 	return _shelfCache["shelves"]
@@ -664,6 +705,10 @@ class HomeCard(UIA):
 		if kind is not None:
 			original = ""
 		try:
+			if original == "Listen Now":
+				# Apple Music names station banners with their button text only.
+				title = cachedCardTitle(self)
+				return f"{title}, {original}" if title else original
 			if kind is not None or homeContent(self):
 				name = homeCardName(self, original)
 				if kind is None:
@@ -1108,17 +1153,7 @@ class AppModule(appModuleHandler.AppModule):
 				self._finish("Volume control is not available.")
 			return
 		self._volume = (self._operation["button"], pattern)
-		# Close through UIA: Escape while Control is still held opens Start.
-		walker = UIAHandler.handler.clientObject.RawViewWalker
-		element = slider.UIAElement
-		for unused in range(6):
-			element = walker.GetParentElement(element)
-			if not element:
-				break
-			if element.CurrentClassName == "Popup":
-				window = element.GetCurrentPattern(UIAHandler.UIA_WindowPatternId)
-				window.QueryInterface(UIAHandler.IUIAutomationWindowPattern).Close()
-				break
+		closePopup(slider.UIAElement)
 		self._operation["deadline"] = time.monotonic() + 1.0
 		self._later(self._waitForVolumeClosed, 50)
 
@@ -1211,17 +1246,38 @@ class AppModule(appModuleHandler.AppModule):
 
 		core.callLater(50, press)
 
-	def _firstContentItem(self, root):
-		"""The first focusable item in the page, where Apple Music lands after navigation."""
+	def _contentLandmark(self, root):
+		"""The page area, named after the page (Radio, Content), or None."""
 		client = UIAHandler.handler.clientObject
-		# The page landmark is named after the page (Radio, Content); the other one is the player.
 		landmarks = root.FindAllBuildCache(UIAHandler.TreeScope_Descendants, client.CreatePropertyCondition(
 			UIAHandler.UIA_ClassNamePropertyId, "LandmarkTarget",
 		), UIAHandler.handler.baseCacheRequest)
-		content = next((
+		return next((
 			element for element in (landmarks.GetElement(index) for index in range(landmarks.Length if landmarks else 0))
-			if element.cachedAutomationId != "TransportBar"
+			if element.cachedClassName == "LandmarkTarget" and element.cachedAutomationId not in {"TransportBar", "NavigationBreadcrumbBar"}
 		), None)
+
+	def _firstContentControl(self, root):
+		"""The first control in a page without tracks, or None."""
+		content = self._contentLandmark(root)
+		if not content:
+			return None
+		condition = UIAHandler.handler.clientObject.CreatePropertyCondition(UIAHandler.UIA_IsKeyboardFocusablePropertyId, True)
+		elements = content.FindAllBuildCache(UIAHandler.TreeScope_Descendants, condition, UIAHandler.handler.baseCacheRequest)
+		for index in range(elements.Length if elements else 0):
+			obj = UIA(UIAElement=elements.GetElement(index))
+			if obj.processID != self.processID or obj.states & {State.INVISIBLE, State.OFFSCREEN, State.UNAVAILABLE}:
+				continue
+			if obj.role in {Role.WINDOW, Role.TITLEBAR, Role.MENUBAR, Role.GROUPING, Role.PANE}:
+				continue
+			if sectionFor(obj, self.processID) == "Main content":
+				return obj
+		return None
+
+	def _firstContentItem(self, root):
+		"""The first focusable item in the page, where Apple Music lands after navigation."""
+		client = UIAHandler.handler.clientObject
+		content = self._contentLandmark(root)
 		if not content:
 			return None
 		item = content.FindFirstBuildCache(UIAHandler.TreeScope_Descendants, client.CreateAndCondition(
@@ -1456,6 +1512,7 @@ class AppModule(appModuleHandler.AppModule):
 
 	def _quickSection(self, section, root):
 		"""Try a live remembered control or an exact ID before global discovery."""
+		remembered = None
 		try:
 			old = getattr(self, "_sectionObjects", {}).get(section)
 			if old is not None:
@@ -1463,12 +1520,16 @@ class AppModule(appModuleHandler.AppModule):
 				if obj.processID == self.processID and not obj.states & {State.INVISIBLE, State.OFFSCREEN, State.UNAVAILABLE} and sectionFor(obj, self.processID) == section:
 					if section != "Main content" or trackRow(obj, self.processID) is obj:
 						return obj
+					remembered = obj
 		except Exception:
 			# Navigation destroys content controls; a stale reference is normal.
 			pass
 		rows = self._trackRows(root) if section == "Main content" else None
 		if rows:
 			return rows[0]
+		if section == "Main content":
+			# Classifying every control of a long page took over three seconds.
+			return remembered or self._firstContentControl(root)
 		identifier = {"Search": "Search_Button", "Sidebar": "NavigationViewBackButton", "Player": "TransportControl_PlayPauseStop"}.get(section)
 		if identifier is None:
 			return None
@@ -1795,6 +1856,16 @@ class AppModule(appModuleHandler.AppModule):
 		self._operation["deadline"] = time.monotonic() + 2.0
 		self._later(self._waitForMenu, 50)
 
+	def _openMenus(self):
+		"""Every open menu of this app, submenus included."""
+		client = UIAHandler.handler.clientObject
+		cache = UIAHandler.handler.baseCacheRequest
+		root = client.ElementFromHandleBuildCache(api.getForegroundObject().windowHandle, cache)
+		condition = client.CreatePropertyCondition(UIAHandler.UIA_ClassNamePropertyId, "MenuFlyout")
+		elements = root.FindAllBuildCache(UIAHandler.TreeScope_Descendants, condition, cache)
+		menus = [UIA(UIAElement=elements.GetElement(index)) for index in range(elements.Length if elements else 0)]
+		return [menu for menu in menus if menu.UIAElement.cachedClassName == "MenuFlyout" and menu.processID == self.processID]
+
 	def _waitForMenu(self):
 		action = self._action()
 		label = action["label"]
@@ -1816,8 +1887,18 @@ class AppModule(appModuleHandler.AppModule):
 			if item is None or tuple(item.UIAElement.GetRuntimeId()) != self._operation["target"]:
 				self._finish(f"{label} cancelled: focus changed.", restore=False)
 				return
+		if menu is not None or openingPopup:
+			commands = menuCommands(menu, self.processID) if menu is not None else {}
+			wanted = ACTIONS["favorite"] if self._operation["action"] == "unfavorite" else action
+			wanted = wanted["names"] | wanted["undo"]
+			if not wanted & set(commands):
+				# A submenu under the mouse pointer opens by itself and takes focus.
+				for other in self._openMenus():
+					found = menuCommands(other, self.processID)
+					if wanted & set(found):
+						menu, commands = other, found
+						break
 		if menu is not None:
-			commands = menuCommands(menu, self.processID)
 			if self._operation["action"] == "unfavorite":
 				self._removeFavorite(commands)
 				return
@@ -1908,6 +1989,15 @@ class AppModule(appModuleHandler.AppModule):
 
 	def _finish(self, message, restore=True):
 		operation = self._operation
+		if restore and operation is not None and operation["openedMenu"] and operation.get("closing", 0) < 5:
+			# Closing a submenu leaves its parent menu open, so repeat until none is left.
+			try:
+				if self._active() and any([closePopup(menu.UIAElement) for menu in reversed(self._openMenus())]):
+					operation["closing"] = operation.get("closing", 0) + 1
+					self._later(lambda: self._finish(message), 50)
+					return
+			except Exception:
+				log.debug("Apple Music: menu could not be closed through UIA", exc_info=True)
 		self._operation = None
 		self._generation += 1
 		if operation is None:
@@ -1924,7 +2014,7 @@ class AppModule(appModuleHandler.AppModule):
 				log.debugWarning("Apple Music preferences: could not close menu", exc_info=True)
 				message += " The menu could not be closed."
 			try:
-				if operation["restore"] and operation["original"]:
+				if operation["original"] and (operation["restore"] or operation.get("closing")):
 					# Focus returns to where the user already was; do not re-read it.
 					self._quietenReturn(operation["original"])
 					operation["original"].setFocus()

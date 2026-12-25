@@ -3,6 +3,25 @@
 Release history previously recorded in the README. Test results and outstanding
 live checks describe each release at the time they were recorded.
 
+## Changes in 0.4.21
+
+- Favorite, Remove favorite and Suggest Less no longer fail or leave a menu
+  open when the mouse pointer happens to be over the menu. The "Add to
+  Playlist" submenu opened by itself there, hid the command and stayed open.
+- F6 reaches Main content at once on pages without a track list, such as
+  Radio, New and search results. It could take over three seconds without
+  saying anything.
+- Station banners on Radio and New that Apple Music only calls "Listen Now"
+  now start with the station name, for example "Holiday Hits, Listen Now". The
+  name comes from Apple Music's own data. If that has no match, you still hear
+  "Listen Now".
+- 185 automated tests pass. Opening pages, card names, Home, End, Enter to
+  play, favorites, playback times, volume and "Currently playing" were checked
+  with NVDA in Apple Music 1.1795 on version 0.4.20. The three changes above
+  were then run against Apple Music itself, not yet inside NVDA. Remove
+  favorite and Suggest Less were not run live, so that nobody's library was
+  changed. Braille was not checked.
+
 ## Changes in 0.4.20
 
 - Fixes issue #4: Control+Up Arrow and Control+Down Arrow said "Volume
