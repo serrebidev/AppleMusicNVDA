@@ -397,6 +397,31 @@ def adjustedVolume(pattern, direction):
 	return int(round((newValue - minimum) / (maximum - minimum) * 100))
 
 
+def toggledMute(pattern, previous):
+	"""Set a volume slider to its minimum, or back to previous; return (message, value to restore) or None.
+
+	Apple Music's own Mute button also sets the slider to 0, but pressing it
+	again does not bring the volume back.
+	"""
+	try:
+		if getattr(pattern, "CurrentIsReadOnly", False):
+			return None
+		minimum = float(pattern.CurrentMinimum)
+		maximum = float(pattern.CurrentMaximum)
+		value = float(pattern.CurrentValue)
+		if maximum <= minimum:
+			return None
+		if value > minimum:
+			pattern.SetValue(minimum)
+			return "Muted.", value
+		if previous is None:
+			return "Already muted. There is no earlier volume to restore.", None
+		pattern.SetValue(previous)
+	except Exception:
+		return None
+	return f"Unmuted. Volume: {int(round((previous - minimum) / (maximum - minimum) * 100))} percent.", previous
+
+
 def trackTitleText(name):
 	"""A track row's name without its leading track number or trailing duration.
 
@@ -1093,7 +1118,22 @@ class AppModule(appModuleHandler.AppModule):
 		obj = UIA(UIAElement=element)
 		return obj if obj.processID == self.processID else None
 
-	def _adjustVolume(self, steps):
+	def _applyVolume(self, pattern, steps, mute):
+		"""Change the volume slider; return what to say, or None if it cannot be set."""
+		message = None
+		if steps:
+			percent = adjustedVolume(pattern, steps)
+			if percent is None:
+				return None
+			message = f"Volume: {percent} percent."
+		if mute:
+			result = toggledMute(pattern, getattr(self, "_mutedFrom", None))
+			if result is None:
+				return None
+			message, self._mutedFrom = result
+		return message or f"Volume: {adjustedVolume(pattern, 0)} percent."
+
+	def _adjustVolume(self, steps, mute=False):
 		"""Set Apple Music's volume slider, which exists only in the Volume button's popup.
 
 		The slider keeps working after its popup closes, so the popup opens
@@ -1106,6 +1146,7 @@ class AppModule(appModuleHandler.AppModule):
 		if operation is not None:
 			if operation["action"] == "volume":
 				operation["steps"] += steps
+				operation["mute"] ^= mute
 			else:
 				ui.message(f"{self._action()['label']} is already in progress.")
 			return
@@ -1119,9 +1160,9 @@ class AppModule(appModuleHandler.AppModule):
 				self._volume = (buttonID, slider.UIARangeValuePattern)
 			known = getattr(self, "_volume", None)
 			if known is not None and known[0] == buttonID:
-				percent = adjustedVolume(known[1], steps)
-				if percent is not None:
-					ui.message(f"Volume: {percent} percent.")
+				message = self._applyVolume(known[1], steps, mute)
+				if message is not None:
+					ui.message(message)
 					return
 			self._volume = None
 			if button is None or not button.UIAInvokePattern:
@@ -1132,7 +1173,7 @@ class AppModule(appModuleHandler.AppModule):
 			self._navigationGeneration += 1
 			self._operation = {
 				"action": "volume", "original": original, "restore": original is not None, "openedMenu": False,
-				"steps": steps, "root": root, "button": buttonID, "deadline": time.monotonic() + 1.5,
+				"steps": steps, "mute": mute, "root": root, "button": buttonID, "deadline": time.monotonic() + 1.5,
 			}
 			button.UIAInvokePattern.Invoke()
 			self._later(self._waitForVolume, 30)
@@ -1161,8 +1202,8 @@ class AppModule(appModuleHandler.AppModule):
 		if self._findByID(self._operation["root"], "VolumeSlider") is not None and time.monotonic() < self._operation["deadline"]:
 			self._later(self._waitForVolumeClosed, 50)
 			return
-		percent = adjustedVolume(self._volume[1], self._operation["steps"])
-		self._finish("Volume control is not available." if percent is None else f"Volume: {percent} percent.")
+		message = self._applyVolume(self._volume[1], self._operation["steps"], self._operation["mute"])
+		self._finish(message or "Volume control is not available.")
 
 	@script(description="Increase the playback volume", gesture="kb:control+upArrow")
 	def script_volumeUp(self, gesture):
@@ -1171,6 +1212,10 @@ class AppModule(appModuleHandler.AppModule):
 	@script(description="Decrease the playback volume", gesture="kb:control+downArrow")
 	def script_volumeDown(self, gesture):
 		self._adjustVolume(-1)
+
+	@script(description="Mute or unmute Apple Music", gesture="kb:control+m")
+	def script_toggleMute(self, gesture):
+		self._adjustVolume(0, mute=True)
 
 	def _playingTrack(self):
 		"""(title, artist line) of the current song as the player shows them, or None.

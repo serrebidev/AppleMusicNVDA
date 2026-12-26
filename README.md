@@ -77,6 +77,7 @@ These are the add-on's default shortcuts.
 | Control+Alt+Down Arrow | Suggest less of the focused song or album, or the current song from player controls. |
 | Control+Up Arrow | Increase the playback volume and announce the new volume. |
 | Control+Down Arrow | Decrease the playback volume and announce the new volume. |
+| Control+M | Mute Apple Music, or unmute it at the volume you had before. |
 | Control+Shift+E | Announce the elapsed playback time of the current track. |
 | Control+Shift+R | Announce the remaining playback time of the current track. |
 | Control+Shift+T | Announce the total duration of the current track. |
@@ -137,6 +138,9 @@ announces the new volume as a percentage, so these keys no longer move
 between tracks while a track list has focus. Apple Music only shows
 that control in the popup of its Volume button, so the first press opens and
 closes the popup for you and takes a moment. Later presses are immediate.
+
+Press **Control+M** to mute only Apple Music, and again to return to the volume
+you had before. NVDA and other apps are not muted, and the music keeps playing.
 
 When you move through an album or playlist track list with the arrow keys,
 NVDA adds “Currently playing” after the name of the track the player is

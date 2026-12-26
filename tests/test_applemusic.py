@@ -2105,6 +2105,38 @@ class VolumeAndPlayingTests(unittest.TestCase):
         gesture.send.assert_not_called()
         self.assertEqual(self.messages, ["Volume control is not available."])
 
+    def test_mute_and_unmute_restore_the_volume(self):
+        self.app.script_toggleMute(None)
+        self.drain()
+        self.assertEqual(self.volume["value"], 0.0)
+        self.app.script_toggleMute(None)
+        self.assertEqual(self.volume["value"], 0.5)
+        self.assertEqual(self.messages, ["Muted.", "Unmuted. Volume: 50 percent."])
+        self.button.UIAInvokePattern.Invoke.assert_called_once_with()
+
+    def test_volume_key_while_muted_starts_from_zero_and_mute_remembers_it(self):
+        self.app.script_toggleMute(None)
+        self.drain()
+        self.app.script_volumeUp(None)
+        self.app.script_toggleMute(None)
+        self.app.script_toggleMute(None)
+        self.assertAlmostEqual(self.volume["value"], 0.1)
+        self.assertEqual(self.messages, ["Muted.", "Volume: 10 percent.", "Muted.", "Unmuted. Volume: 10 percent."])
+
+    def test_unmute_without_a_known_volume_changes_nothing(self):
+        self.volume["value"] = 0.0
+        self.app.script_toggleMute(None)
+        self.drain()
+        self.assertEqual(self.volume["value"], 0.0)
+        self.assertEqual(self.messages, ["Already muted. There is no earlier volume to restore."])
+
+    def test_second_mute_press_while_popup_opens_cancels_the_first(self):
+        self.app.script_toggleMute(None)
+        self.app.script_toggleMute(None)
+        self.drain()
+        self.assertEqual(self.volume["value"], 0.5)
+        self.assertEqual(self.messages, ["Volume: 50 percent."])
+
     def test_popup_without_slider_gives_up(self):
         self.button.UIAInvokePattern.Invoke = Mock()
         with patch.object(music.time, "monotonic", side_effect=range(100)):
@@ -2117,6 +2149,7 @@ class VolumeAndPlayingTests(unittest.TestCase):
         self.foreground.processID = 99
         self.app.script_volumeUp(None)
         self.app.script_volumeDown(None)
+        self.app.script_toggleMute(None)
         self.assertEqual(self.messages, [])
         self.button.UIAInvokePattern.Invoke.assert_not_called()
 

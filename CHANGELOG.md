@@ -3,6 +3,13 @@
 Release history previously recorded in the README. Test results and outstanding
 live checks describe each release at the time they were recorded.
 
+## Changes in 0.4.22
+
+- Control+M mutes only Apple Music and unmutes it at the volume you had before.
+  Apple Music's own Mute button sets the volume to 0 but did not bring it back
+  when pressed again in version 1.1795, so the shortcut uses the volume slider.
+- 189 automated tests pass.
+
 ## Changes in 0.4.21
 
 - Favorite, Remove favorite and Suggest Less no longer fail or leave a menu
